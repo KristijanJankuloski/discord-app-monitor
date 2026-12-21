@@ -1,0 +1,24 @@
+{
+  "name": "discord-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Posts Sentry issues and uptime alerts to Discord channels.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=26.3.0"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

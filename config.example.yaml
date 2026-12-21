@@ -1,0 +1,26 @@
+# Copy to config.yaml and replace the placeholders. Ids are Discord snowflakes: keep them in quotes.
+discord:
+  guildId: "000000000000000000"
+  allowedRoleIds: ["000000000000000001"]
+
+sentry:
+  pollIntervalSeconds: 120
+  monitors:
+    - name: example
+      baseUrl: https://sentry.example.com   # your region host, for example https://de.sentry.io
+      organization: example-org
+      projects: [example-project]
+      credential: example                   # token is read from SENTRY_TOKEN_EXAMPLE
+      channelId: "000000000000000002"
+      minLevel: error                       # debug | info | warning | error | fatal
+      includeRegressions: true
+
+uptime:
+  maxEndpoints: 25
+  failureThreshold: 3
+  defaultIntervalSeconds: 60
+  minIntervalSeconds: 30
+  defaultTimeoutSeconds: 10
+  maxBodyBytes: 16384
+  recoveryMessages: true
+  allowedHosts: []                          # hostnames allowed to resolve to private addresses
