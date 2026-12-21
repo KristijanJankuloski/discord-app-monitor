@@ -1,0 +1,61 @@
+name: Release image
+
+# Publishes to the public Docker Hub repository only when a version tag is pushed, for example v1.0.0.
+# Repository settings the owner creates (nothing is hard-coded here):
+#   variable  DOCKERHUB_USERNAME   Docker Hub account name
+#   variable  IMAGE_NAME           repository name on Docker Hub
+#   secret    DOCKERHUB_TOKEN      Docker Hub access token with only the permission it needs
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/${{ vars.IMAGE_NAME }}
+    steps:
+      - name: Require the Docker Hub settings
+        run: |
+          if [ -z "${{ vars.DOCKERHUB_USERNAME }}" ] || [ -z "${{ vars.IMAGE_NAME }}" ]; then
+            echo "Set the DOCKERHUB_USERNAME and IMAGE_NAME repository variables first." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build a local copy to inspect before publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: discord-monitor:inspect
+      - name: Check the image holds no secrets or config
+        run: sh scripts/check-image.sh discord-monitor:inspect
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}

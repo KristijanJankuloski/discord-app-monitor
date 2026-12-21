@@ -1,0 +1,31 @@
+# Run exactly one instance. Two instances would both post every alert and run every check.
+services:
+  monitor:
+    build:
+      context: .
+    image: discord-monitor:local
+    restart: unless-stopped
+    env_file: .env                         # kept outside the repo; see .env.example for names
+    environment:
+      CONFIG_PATH: /config/config.yaml
+      DATA_DIR: /data
+    volumes:
+      - monitor-data:/data                 # SQLite lives here; keep it on a local filesystem
+      - ./config.yaml:/config/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # No ports: the bot only makes outbound connections.
+
+volumes:
+  monitor-data:
