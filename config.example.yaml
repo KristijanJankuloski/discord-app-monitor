@@ -23,4 +23,5 @@ uptime:
   defaultTimeoutSeconds: 10
   maxBodyBytes: 16384
   recoveryMessages: true
+  certWarningDays: 14                       # warn this many days before a certificate expires, 0 = off
   allowedHosts: []                          # hostnames allowed to resolve to private addresses

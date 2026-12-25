@@ -2,6 +2,7 @@ import { PermissionFlagsBits, SlashCommandBuilder, InteractionContextType } from
 import type { Db } from '../../db/database.ts';
 import { addEndpoint, countEndpoints, getEndpoint, listEndpoints, removeEndpoint, setPaused } from '../../db/uptime-repo.ts';
 import type { UptimeSettings } from '../../config/types.ts';
+import { DAY_MS } from '../../uptime/certificate.ts';
 import { validateEndpointUrl } from '../../uptime/ssrf-guard.ts';
 import { escapeDiscord, truncate } from '../../shared/sanitize.ts';
 
@@ -20,7 +21,6 @@ export interface UptimeCommandDeps {
 
 const MAX_NAME_LENGTH = 50;
 const MAX_INTERVAL_SECONDS = 86_400;
-const MAX_REPLY_LENGTH = 1900;
 
 export const uptimeCommandDefinition: unknown = new SlashCommandBuilder()
   .setName('uptime')
@@ -96,21 +96,29 @@ function byName(input: UptimeCommandInput, deps: UptimeCommandDeps, action: (id:
 function list(deps: UptimeCommandDeps): string {
   const rows = listEndpoints(deps.db);
   if (rows.length === 0) return 'No endpoints yet. Add one with /uptime add.';
-  return truncate(
-    rows.map(({ endpoint: e }) => `• **${safe(e.name)}** ${safe(e.url, 120)} every ${e.intervalSeconds}s → <#${e.channelId}>${e.paused ? ' (paused)' : ''}`).join('\n'),
-    MAX_REPLY_LENGTH,
-  );
+  return rows
+    .map(({ endpoint: e }) => `• **${safe(e.name)}** ${safe(e.url, 120)} every ${e.intervalSeconds}s → <#${e.channelId}>${e.paused ? ' (paused)' : ''}`)
+    .join('\n');
+}
+
+function certText(expiresAt: number | null, nowMs: number): string {
+  if (expiresAt === null) return '';
+  const left: number = expiresAt - nowMs;
+  if (left <= 0) return ', cert: expired';
+  const days: number = Math.floor(left / DAY_MS);
+  if (days === 0) return ', cert: under 1 day left';
+  return `, cert: ${days} day${days === 1 ? '' : 's'} left`;
 }
 
 function status(deps: UptimeCommandDeps): string {
   const rows = listEndpoints(deps.db);
   if (rows.length === 0) return 'No endpoints yet. Add one with /uptime add.';
-  const lines: string[] = rows.map(({ endpoint: e, state: st }) => {
+  const lines: string[] = rows.map(({ endpoint: e, state: st, cert }) => {
     const last: string = st.lastCheckedAt === null ? 'not checked yet' : `checked <t:${Math.floor(st.lastCheckedAt / 1000)}:R>`;
     const reason: string = st.status === 'down' && st.lastReason !== null ? ` (${safe(st.lastReason, 80)})` : '';
-    return `• **${safe(e.name)}** ${safe(e.url, 80)}: ${st.status}${reason}, ${last}`;
+    return `• **${safe(e.name)}** ${safe(e.url, 80)}: ${st.status}${reason}, ${last}${certText(cert.expiresAt, deps.now())}`;
   });
-  return truncate(lines.join('\n'), MAX_REPLY_LENGTH);
+  return lines.join('\n');
 }
 
 export async function handleUptimeCommand(input: UptimeCommandInput, deps: UptimeCommandDeps): Promise<string> {

@@ -20,6 +20,7 @@ export interface UptimeSettings {
   maxBodyBytes: number;
   recoveryMessages: boolean;
   allowedHosts: string[];
+  certWarningDays: number;
 }
 
 export interface Config {

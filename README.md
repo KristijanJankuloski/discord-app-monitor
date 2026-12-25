@@ -56,9 +56,11 @@ All are under `/uptime` and need the Manage Server permission **and** one of the
 | `/uptime remove name` | Remove an endpoint. |
 | `/uptime list` | List endpoints. |
 | `/uptime pause name`, `/uptime resume name` | Stop or restart checks. |
-| `/uptime status` | Show each endpoint's state and last check. |
+| `/uptime status` | Show each endpoint's state, last check, and days left on its certificate. |
 
 An endpoint is **up** for any 2xx or 3xx response. Redirects are not followed, so a 301 or 302 counts as up. It is **down** after 3 failures in a row (a setting): a 4xx or 5xx, a timeout, a DNS failure, a refused or reset connection, or a TLS error.
+
+For `https` endpoints the bot also posts one warning when the certificate has **14 days** or less left. Change this with `uptime.certWarningDays`; 0 turns it off. You get one message per certificate, and a renewed one is watched again. If several servers behind one name hold different certificates, a date earlier than one already warned about gets no message of its own. Only the certificate of the URL you added is checked, not that of a redirect target. A certificate that lives for less than 14 days triggers a warning after every renewal.
 
 ## Health and restarts
 

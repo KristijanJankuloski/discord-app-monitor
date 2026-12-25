@@ -12,12 +12,24 @@ export interface MinimalInteraction {
   roleIds: string[];
   subcommand: string;
   options: UptimeCommandInput['options'];
-  // Replies are always ephemeral and never ping.
+  // Replies are always ephemeral and never ping. Can be called more than once.
   reply(o: { content: string; allowedMentions: { parse: [] } }): Promise<unknown>;
 }
 
 const SUBCOMMANDS: ReadonlySet<string> = new Set(['add', 'remove', 'list', 'pause', 'resume', 'status']);
 const NO_MENTIONS: { parse: [] } = { parse: [] };
+const MAX_MESSAGE_LENGTH = 1900;
+
+// Splits on line breaks, so a long endpoint list is sent whole instead of losing its last rows.
+function splitMessage(content: string): string[] {
+  const parts: string[] = [];
+  for (const line of content.split('\n')) {
+    const last: string | undefined = parts.at(-1);
+    if (last !== undefined && last.length + 1 + line.length <= MAX_MESSAGE_LENGTH) parts[parts.length - 1] = `${last}\n${line}`;
+    else parts.push(line);
+  }
+  return parts;
+}
 
 // Converts a real discord.js interaction into the plain shape the router tests against.
 export function toMinimal(raw: unknown): MinimalInteraction | null {
@@ -43,7 +55,10 @@ export function toMinimal(raw: unknown): MinimalInteraction | null {
     roleIds,
     subcommand: raw.options.getSubcommand(false) ?? '',
     options,
-    reply: (o) => raw.reply({ content: o.content, allowedMentions: o.allowedMentions, flags: MessageFlags.Ephemeral }),
+    reply: (o) => {
+      const message = { content: o.content, allowedMentions: o.allowedMentions, flags: MessageFlags.Ephemeral } as const;
+      return raw.replied ? raw.followUp(message) : raw.reply(message);
+    },
   };
 }
 
@@ -67,7 +82,7 @@ export async function routeInteraction(
       { subcommand: i.subcommand as UptimeCommandInput['subcommand'], channelId: i.channelId, options: i.options },
       deps.command,
     );
-    await reply(content);
+    for (const part of splitMessage(content)) await reply(part);
   } catch (e) {
     deps.log.error('uptime command failed', { subcommand: i.subcommand, error: e instanceof Error ? e.message : String(e) });
     await reply('Something went wrong running that command. It has been logged.');

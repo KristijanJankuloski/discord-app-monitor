@@ -102,6 +102,16 @@ function buildEmbed(n: Notification): APIEmbed {
           { name: 'Recovered', value: stamp(n.at, 'F'), inline: true },
         ],
       };
+    case 'certificate-expiring':
+      return {
+        title: `${safeText(n.name, 200)}: certificate expires soon`,
+        color: ORANGE,
+        fields: [
+          { name: 'URL', value: codeSpan(n.url, 500) },
+          { name: 'Expires', value: stamp(n.expiresAt, 'F'), inline: true },
+          { name: 'Time left', value: stamp(n.expiresAt, 'R'), inline: true },
+        ],
+      };
   }
 }
 

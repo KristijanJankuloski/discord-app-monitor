@@ -1,10 +1,12 @@
 import * as dns from 'node:dns';
 import * as http from 'node:http';
 import * as https from 'node:https';
+import type { TLSSocket } from 'node:tls';
 import { hostnameOf, isBlockedAddress, validateEndpointUrl } from './ssrf-guard.ts';
 
 export type FailureKind = 'status' | 'timeout' | 'dns' | 'refused' | 'reset' | 'tls' | 'blocked' | 'other';
-export type CheckResult = { ok: true; status: number } | { ok: false; kind: FailureKind; detail: string };
+// certExpiresAt (epoch ms) is set whenever an https connection was established, whatever the outcome.
+export type CheckResult = ({ ok: true; status: number } | { ok: false; kind: FailureKind; detail: string }) & { certExpiresAt?: number };
 
 export interface CheckOptions {
   url: string;
@@ -12,6 +14,7 @@ export interface CheckOptions {
   maxBodyBytes: number;
   allowedHosts: string[];
   lookup?: typeof dns.lookup;
+  ca?: string;
 }
 
 const USER_AGENT = 'UptimeMonitor/1.0';
@@ -40,6 +43,13 @@ const LABELS: Record<Exclude<FailureKind, 'status'>, string> = {
 
 export function describeFailure(r: Extract<CheckResult, { ok: false }>): string {
   return r.kind === 'status' ? r.detail : LABELS[r.kind];
+}
+
+// The certificate comes from the monitored server, so anything that is not a valid date is ignored.
+export function parseCertExpiry(validTo: unknown): number | undefined {
+  if (typeof validTo !== 'string') return undefined;
+  const ms: number = Date.parse(validTo);
+  return Number.isNaN(ms) ? undefined : ms;
 }
 
 function statusResult(status: number): CheckResult {
@@ -75,11 +85,19 @@ export function checkEndpoint(opts: CheckOptions): Promise<CheckResult> {
     let settled = false;
     let status: number | undefined;
     let timer: NodeJS.Timeout | undefined;
+    let certExpiresAt: number | undefined;
     const lib = url.protocol === 'https:' ? https : http;
 
     const req: http.ClientRequest = lib.request(
       url,
-      { method: 'GET', headers: { 'user-agent': USER_AGENT, accept: '*/*' }, lookup: guardedLookup as never },
+      {
+        method: 'GET',
+        // A fresh agent has no TLS session cache. On a resumed session Node returns no certificate.
+        agent: false,
+        headers: { 'user-agent': USER_AGENT, accept: '*/*' },
+        lookup: guardedLookup as never,
+        ...(opts.ca === undefined ? {} : { ca: opts.ca }),
+      },
       (res: http.IncomingMessage) => {
         status = res.statusCode ?? 0;
         let read = 0;
@@ -99,13 +117,22 @@ export function checkEndpoint(opts: CheckOptions): Promise<CheckResult> {
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       req.destroy();
-      done(result);
+      done(certExpiresAt === undefined ? result : { ...result, certExpiresAt });
     }
 
     timer = setTimeout(() => {
       finish(status !== undefined ? statusResult(status) : { ok: false, kind: 'timeout', detail: `no response within ${opts.timeoutMs} ms` });
     }, opts.timeoutMs);
 
+    if (url.protocol === 'https:') {
+      req.on('socket', (socket) => {
+        const tlsSocket = socket as TLSSocket;
+        tlsSocket.once('secureConnect', () => {
+          // Node returns null if the socket is already gone.
+          certExpiresAt = parseCertExpiry(tlsSocket.getPeerCertificate()?.valid_to);
+        });
+      });
+    }
     req.on('error', (err: NodeJS.ErrnoException) => {
       finish({ ok: false, kind: classifyError(err.code), detail: err.code ?? 'error' });
     });

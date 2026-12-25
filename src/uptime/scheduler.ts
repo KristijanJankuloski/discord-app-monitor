@@ -1,9 +1,10 @@
 import type { Db } from '../db/database.ts';
-import { dueEndpoints, saveState } from '../db/uptime-repo.ts';
-import type { EndpointRow, EndpointState } from '../db/uptime-repo.ts';
+import { dueEndpoints, saveCertState, saveState } from '../db/uptime-repo.ts';
+import type { CertState, EndpointRecord, EndpointRow } from '../db/uptime-repo.ts';
 import type { UptimeSettings } from '../config/types.ts';
 import type { Logger } from '../shared/logger.ts';
 import type { Notifier } from '../notifier.ts';
+import { certWarningDue } from './certificate.ts';
 import { checkEndpoint, describeFailure } from './checker.ts';
 import type { CheckResult } from './checker.ts';
 import { applyCheck } from './state.ts';
@@ -25,7 +26,27 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-async function checkOne(deps: UptimeDeps, endpoint: EndpointRow, state: EndpointState): Promise<void> {
+// The date is recorded as warned about only after the message is delivered, so a failed send is retried.
+async function handleCertificate(deps: UptimeDeps, endpoint: EndpointRow, cert: CertState, nowMs: number): Promise<void> {
+  const next: CertState = { ...cert };
+  if (cert.expiresAt !== null && certWarningDue(cert, nowMs, deps.settings.certWarningDays)) {
+    try {
+      await deps.notifier.send({
+        kind: 'certificate-expiring',
+        channelId: endpoint.channelId,
+        name: endpoint.name,
+        url: endpoint.url,
+        expiresAt: new Date(cert.expiresAt),
+      });
+      next.warnedFor = cert.expiresAt;
+    } catch (e) {
+      deps.log.warn('could not send certificate warning, will retry', { endpoint: endpoint.name, error: errorMessage(e) });
+    }
+  }
+  saveCertState(deps.db, endpoint.id, next);
+}
+
+async function checkOne(deps: UptimeDeps, { endpoint, state, cert }: EndpointRecord): Promise<void> {
   const check = deps.check ?? checkEndpoint;
   const now: () => number = deps.now ?? Date.now;
 
@@ -76,6 +97,10 @@ async function checkOne(deps: UptimeDeps, endpoint: EndpointRow, state: Endpoint
   }
 
   saveState(deps.db, endpoint.id, next);
+
+  if (result.certExpiresAt !== undefined) {
+    await handleCertificate(deps, endpoint, { ...cert, expiresAt: result.certExpiresAt }, now());
+  }
 }
 
 // Checks every endpoint that is due. Safe to call repeatedly; an endpoint already being checked is skipped.
@@ -90,7 +115,7 @@ export async function runDueChecks(deps: UptimeDeps, inFlight: Set<number> = new
       const item = due[index++]!;
       inFlight.add(item.endpoint.id);
       try {
-        await checkOne(deps, item.endpoint, item.state);
+        await checkOne(deps, item);
       } catch (e) {
         deps.log.error('uptime check failed unexpectedly', { endpoint: item.endpoint.name, error: errorMessage(e) });
       } finally {

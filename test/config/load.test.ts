@@ -36,6 +36,7 @@ test('loads a valid config and applies defaults', () => {
   assert.equal(c.uptime.minIntervalSeconds, 30);
   assert.equal(c.uptime.defaultTimeoutSeconds, 10);
   assert.equal(c.uptime.failureThreshold, 3);
+  assert.equal(c.uptime.certWarningDays, 14);
   assert.equal(c.uptime.recoveryMessages, true);
   assert.equal(c.uptime.maxEndpoints, 25);
   assert.equal(c.uptime.maxBodyBytes, 16384);
@@ -107,4 +108,10 @@ test('config.example.yaml loads with a fake env', () => {
 test('rejects an http Sentry baseUrl so the bearer token is never sent in clear text', () => {
   const y: string = MINIMAL.replace('https://sentry.example.com', 'http://sentry.example.com');
   assert.throws(() => loadConfig(ENV, writeYaml(y)), /https/i);
+});
+
+test('certWarningDays accepts 0 and rejects a negative number', () => {
+  const withDays = (days: number): string => writeYaml(MINIMAL + `\nuptime:\n  certWarningDays: ${days}\n`);
+  assert.equal(loadConfig(ENV, withDays(0)).uptime.certWarningDays, 0);
+  assert.throws(() => loadConfig(ENV, withDays(-1)), /certWarningDays/);
 });

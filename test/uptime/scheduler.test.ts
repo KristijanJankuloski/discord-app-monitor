@@ -8,10 +8,11 @@ import type { CheckResult, CheckOptions } from '../../src/uptime/checker.ts';
 import type { Notification, Notifier } from '../../src/notifier.ts';
 import type { UptimeSettings } from '../../src/config/types.ts';
 import { createLogger } from '../../src/shared/logger.ts';
+import { DAY_MS } from '../../src/uptime/certificate.ts';
 
 const SETTINGS: UptimeSettings = {
   maxEndpoints: 25, failureThreshold: 3, defaultIntervalSeconds: 60, minIntervalSeconds: 30, defaultTimeoutSeconds: 10,
-  maxBodyBytes: 16384, recoveryMessages: true, allowedHosts: [],
+  maxBodyBytes: 16384, recoveryMessages: true, allowedHosts: [], certWarningDays: 14,
 };
 const FAIL: CheckResult = { ok: false, kind: 'status', detail: 'HTTP 503' };
 const OK: CheckResult = { ok: true, status: 200 };
@@ -161,4 +162,102 @@ test('startUptimeScheduler reports progress on every tick, even with no endpoint
   await new Promise((resolve) => setTimeout(resolve, 150));
   stop();
   assert.ok(ticks >= 2, `ticks=${ticks}`);
+});
+
+const START = 1_000_000; // the rig's clock before the first step
+const NEAR: number = START + 10 * DAY_MS;
+const FAR: number = START + 90 * DAY_MS;
+
+function okUntil(certExpiresAt: number): CheckResult {
+  return { ...OK, certExpiresAt };
+}
+
+function certDates(sent: Notification[]): number[] {
+  return sent.flatMap((n: Notification) => (n.kind === 'certificate-expiring' ? [n.expiresAt.getTime()] : []));
+}
+
+test('warns once when the certificate is close to expiry', async () => {
+  const r: Rig = rig();
+  addEndpoint(r.db, ep('a'));
+  r.script.set('a', [okUntil(NEAR), okUntil(NEAR), okUntil(NEAR)]);
+  for (let i = 0; i < 3; i++) await r.step();
+  assert.deepEqual(r.sent, [
+    { kind: 'certificate-expiring', channelId: '123456789012345678', name: 'a', url: 'https://a.example.com/', expiresAt: new Date(NEAR) },
+  ]);
+});
+
+test('does not warn when the certificate has more than 14 days left', async () => {
+  const r: Rig = rig();
+  addEndpoint(r.db, ep('a'));
+  r.script.set('a', [okUntil(FAR)]);
+  await r.step();
+  assert.deepEqual(r.sent, []);
+  assert.deepEqual(listEndpoints(r.db)[0]!.cert, { expiresAt: FAR, warnedFor: null });
+});
+
+test('a restart does not repeat the certificate warning', async () => {
+  const first: Rig = rig();
+  addEndpoint(first.db, ep('a'));
+  first.script.set('a', [okUntil(NEAR)]);
+  await first.step();
+  assert.equal(first.sent.length, 1);
+  const second: Rig = rig(first.db);
+  second.clock.now = first.clock.now;
+  second.script.set('a', [okUntil(NEAR)]);
+  await second.step();
+  assert.deepEqual(second.checked, ['a']);
+  assert.deepEqual(second.sent, []);
+});
+
+test('a failed certificate warning is retried on the next check', async () => {
+  const r: Rig = rig();
+  addEndpoint(r.db, ep('a'));
+  r.script.set('a', [okUntil(NEAR), okUntil(NEAR)]);
+  r.state.sendFails = true;
+  await r.step();
+  assert.deepEqual(listEndpoints(r.db)[0]!.cert, { expiresAt: NEAR, warnedFor: null });
+  r.state.sendFails = false;
+  await r.step();
+  assert.deepEqual(certDates(r.sent), [NEAR]);
+});
+
+test('a renewed certificate is warned about again when it gets close', async () => {
+  const r: Rig = rig();
+  addEndpoint(r.db, ep('a'));
+  r.script.set('a', [okUntil(NEAR), okUntil(FAR), okUntil(FAR)]);
+  await r.step();
+  await r.step();
+  assert.deepEqual(certDates(r.sent), [NEAR]);
+  r.clock.now = FAR - 10 * DAY_MS;
+  await r.step();
+  assert.deepEqual(certDates(r.sent), [NEAR, FAR]);
+});
+
+test('servers with different certificates do not repeat the warning', async () => {
+  const r: Rig = rig();
+  addEndpoint(r.db, ep('a'));
+  const later: number = NEAR + DAY_MS;
+  r.script.set('a', [okUntil(NEAR), okUntil(later), okUntil(NEAR), okUntil(later)]);
+  for (let i = 0; i < 4; i++) await r.step();
+  assert.deepEqual(certDates(r.sent), [NEAR, later]);
+});
+
+test('a check without a certificate keeps the last date and sends nothing', async () => {
+  const r: Rig = rig();
+  addEndpoint(r.db, ep('a'));
+  r.script.set('a', [okUntil(FAR), { ok: false, kind: 'dns', detail: 'ENOTFOUND' }]);
+  await r.step();
+  r.clock.now = FAR - 10 * DAY_MS;
+  await r.step();
+  assert.deepEqual(r.sent, []);
+  assert.deepEqual(listEndpoints(r.db)[0]!.cert, { expiresAt: FAR, warnedFor: null });
+});
+
+test('a failing site with a certificate close to expiry gets both alerts', async () => {
+  const r: Rig = rig();
+  addEndpoint(r.db, ep('a'));
+  const failing: CheckResult = { ...FAIL, certExpiresAt: NEAR };
+  r.script.set('a', [failing, failing, failing]);
+  for (let i = 0; i < 3; i++) await r.step();
+  assert.deepEqual(r.sent.map((n: Notification) => n.kind).sort(), ['certificate-expiring', 'uptime-down']);
 });
