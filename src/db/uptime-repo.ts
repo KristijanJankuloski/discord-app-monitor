@@ -19,15 +19,29 @@ export interface EndpointState {
   downNotified: boolean;
 }
 
+// Kept apart from EndpointState so that saving an up/down result never touches these dates.
+export interface CertState {
+  expiresAt: number | null;
+  warnedFor: number | null;
+}
+
+export interface EndpointRecord {
+  endpoint: EndpointRow;
+  state: EndpointState;
+  cert: CertState;
+}
+
 interface JoinedRow {
   id: number; name: string; url: string; channel_id: string; interval_seconds: number; timeout_seconds: number; paused: number;
   status: 'up' | 'down' | 'paused'; consecutive_failures: number; last_checked_at: number | null;
   last_reason: string | null; down_since: number | null; down_notified: number;
+  cert_expires_at: number | null; cert_warned_for: number | null;
 }
 
 const JOINED_SELECT = `
   SELECT e.id, e.name, e.url, e.channel_id, e.interval_seconds, e.timeout_seconds, e.paused,
-         s.status, s.consecutive_failures, s.last_checked_at, s.last_reason, s.down_since, s.down_notified
+         s.status, s.consecutive_failures, s.last_checked_at, s.last_reason, s.down_since, s.down_notified,
+         s.cert_expires_at, s.cert_warned_for
   FROM uptime_endpoints e JOIN uptime_state s ON s.endpoint_id = e.id`;
 
 function toEndpoint(r: JoinedRow): EndpointRow {
@@ -42,6 +56,10 @@ function toState(r: JoinedRow): EndpointState {
     status: r.status, consecutiveFailures: r.consecutive_failures, lastCheckedAt: r.last_checked_at,
     lastReason: r.last_reason, downSince: r.down_since, downNotified: r.down_notified === 1,
   };
+}
+
+function toRecord(r: JoinedRow): EndpointRecord {
+  return { endpoint: toEndpoint(r), state: toState(r), cert: { expiresAt: r.cert_expires_at, warnedFor: r.cert_warned_for } };
 }
 
 export function addEndpoint(db: Db, e: Omit<EndpointRow, 'id' | 'paused'>): EndpointRow {
@@ -73,9 +91,9 @@ export function countEndpoints(db: Db): number {
   return (db.prepare('SELECT COUNT(*) AS n FROM uptime_endpoints').get() as { n: number }).n;
 }
 
-export function listEndpoints(db: Db): Array<{ endpoint: EndpointRow; state: EndpointState }> {
+export function listEndpoints(db: Db): EndpointRecord[] {
   const rows = db.prepare(`${JOINED_SELECT} ORDER BY e.name`).all() as unknown as JoinedRow[];
-  return rows.map((r: JoinedRow) => ({ endpoint: toEndpoint(r), state: toState(r) }));
+  return rows.map(toRecord);
 }
 
 export function setPaused(db: Db, endpointId: number, paused: boolean): void {
@@ -103,9 +121,13 @@ export function saveState(db: Db, endpointId: number, s: EndpointState): void {
   ).run(s.status, s.consecutiveFailures, s.lastCheckedAt, s.lastReason, s.downSince, s.downNotified ? 1 : 0, endpointId);
 }
 
-export function dueEndpoints(db: Db, nowMs: number): Array<{ endpoint: EndpointRow; state: EndpointState }> {
+export function saveCertState(db: Db, endpointId: number, c: CertState): void {
+  db.prepare('UPDATE uptime_state SET cert_expires_at = ?, cert_warned_for = ? WHERE endpoint_id = ?').run(c.expiresAt, c.warnedFor, endpointId);
+}
+
+export function dueEndpoints(db: Db, nowMs: number): EndpointRecord[] {
   const rows = db
     .prepare(`${JOINED_SELECT} WHERE e.paused = 0 AND (s.last_checked_at IS NULL OR ? - s.last_checked_at >= e.interval_seconds * 1000)`)
     .all(nowMs) as unknown as JoinedRow[];
-  return rows.map((r: JoinedRow) => ({ endpoint: toEndpoint(r), state: toState(r) }));
+  return rows.map(toRecord);
 }

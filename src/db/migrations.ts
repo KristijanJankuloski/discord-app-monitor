@@ -36,6 +36,10 @@ const MIGRATIONS: readonly string[] = [
     down_notified INTEGER NOT NULL DEFAULT 0
   );
   `,
+  `
+  ALTER TABLE uptime_state ADD COLUMN cert_expires_at INTEGER;
+  ALTER TABLE uptime_state ADD COLUMN cert_warned_for INTEGER;
+  `,
 ];
 
 export function migrate(db: DatabaseSync): void {

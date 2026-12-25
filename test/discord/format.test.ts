@@ -91,3 +91,12 @@ test('uptime URLs are shown as code so they copy cleanly', () => {
   const n: Notification = { kind: 'uptime-down', channelId: '1', name: 'Site', url: 'https://example.com/a_b', reason: 'HTTP 503', at: new Date() };
   assert.ok(JSON.stringify(renderNotification(n).embeds[0]).includes('`https://example.com/a_b`'));
 });
+
+test('certificate-expiring embed is orange and shows name, url and expiry date', () => {
+  const n: Notification = { kind: 'certificate-expiring', channelId: '1', name: 'Site @everyone', url: 'https://example.com/a_b', expiresAt: new Date('2026-01-02T03:04:05Z') };
+  const e: APIEmbed = renderNotification(n).embeds[0]!;
+  const all: string = JSON.stringify(e);
+  assert.equal(e.color, 0xe67e22);
+  for (const s of ['Site', '`https://example.com/a_b`', '<t:1767323045:F>']) assert.ok(all.includes(s), s);
+  assert.ok(!all.includes('@everyone'));
+});

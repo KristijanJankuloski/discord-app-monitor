@@ -2,14 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../../../src/db/database.ts';
 import type { Db } from '../../../src/db/database.ts';
-import { addEndpoint, getEndpoint, listEndpoints, saveState } from '../../../src/db/uptime-repo.ts';
+import { addEndpoint, getEndpoint, listEndpoints, saveCertState, saveState } from '../../../src/db/uptime-repo.ts';
 import { handleUptimeCommand, uptimeCommandDefinition } from '../../../src/discord/commands/uptime.ts';
 import type { UptimeCommandDeps, UptimeCommandInput } from '../../../src/discord/commands/uptime.ts';
 import type { UptimeSettings } from '../../../src/config/types.ts';
+import { DAY_MS } from '../../../src/uptime/certificate.ts';
 
 const SETTINGS: UptimeSettings = {
   maxEndpoints: 2, failureThreshold: 3, defaultIntervalSeconds: 60, minIntervalSeconds: 30, defaultTimeoutSeconds: 10,
-  maxBodyBytes: 16384, recoveryMessages: true, allowedHosts: [],
+  maxBodyBytes: 16384, recoveryMessages: true, allowedHosts: [], certWarningDays: 14,
 };
 const HERE = '123456789012345678';
 
@@ -125,4 +126,23 @@ test('the command definition requires Manage Server and is guild-only', () => {
   assert.equal(def.name, 'uptime');
   assert.equal(def.default_member_permissions, '32');
   assert.deepEqual(def.options.map((o) => o.name).sort(), ['add', 'list', 'pause', 'remove', 'resume', 'status']);
+});
+
+test('status shows the days left on the certificate', async () => {
+  const { db, deps } = setup();
+  await handleUptimeCommand(input('add', { url: 'https://example.com', name: 'a' }), deps);
+  assert.ok(!(await handleUptimeCommand(input('status'), deps)).includes('cert:'));
+  const id: number = getEndpoint(db, 'a')!.id;
+  const cases: Array<[number, string]> = [
+    [12.5 * DAY_MS, 'cert: 12 days left'],
+    [1.5 * DAY_MS, 'cert: 1 day left'],
+    [DAY_MS / 24, 'cert: under 1 day left'],
+    [0, 'cert: expired'],
+    [-3 * DAY_MS, 'cert: expired'],
+  ];
+  for (const [left, text] of cases) {
+    saveCertState(db, id, { expiresAt: deps.now() + left, warnedFor: null });
+    const reply: string = await handleUptimeCommand(input('status'), deps);
+    assert.ok(reply.endsWith(text), reply);
+  }
 });

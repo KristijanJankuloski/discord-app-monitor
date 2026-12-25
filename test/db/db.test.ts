@@ -8,7 +8,7 @@ import type { Db } from '../../src/db/database.ts';
 import { syncMonitors } from '../../src/db/monitors.ts';
 import { getAnnounced, isBaselined, markBaselined, recordAnnounced } from '../../src/db/announced.ts';
 import {
-  addEndpoint, countEndpoints, dueEndpoints, getEndpoint, listEndpoints, removeEndpoint, saveState, setPaused,
+  addEndpoint, countEndpoints, dueEndpoints, getEndpoint, listEndpoints, removeEndpoint, saveCertState, saveState, setPaused,
 } from '../../src/db/uptime-repo.ts';
 import type { EndpointState } from '../../src/db/uptime-repo.ts';
 import type { SentryMonitorConfig } from '../../src/config/types.ts';
@@ -129,4 +129,44 @@ test('resume resets a paused endpoint to up with no failures', () => {
   assert.equal(st.status, 'up');
   assert.equal(st.consecutiveFailures, 0);
   assert.equal(st.downNotified, false);
+});
+
+const DOWN: EndpointState = { status: 'down', consecutiveFailures: 3, lastCheckedAt: 5, lastReason: 'HTTP 503', downSince: 4, downNotified: true };
+
+test('certificate dates start empty and round-trip', () => {
+  const db: Db = openDatabase(':memory:');
+  const e = addEndpoint(db, endpoint('a'));
+  assert.deepEqual(listEndpoints(db)[0]!.cert, { expiresAt: null, warnedFor: null });
+  saveCertState(db, e.id, { expiresAt: 5, warnedFor: 4 });
+  assert.deepEqual(listEndpoints(db)[0]!.cert, { expiresAt: 5, warnedFor: 4 });
+  assert.deepEqual(dueEndpoints(db, 0)[0]!.cert, { expiresAt: 5, warnedFor: 4 });
+});
+
+test('saveState, pause and resume keep the certificate dates', () => {
+  const db: Db = openDatabase(':memory:');
+  const e = addEndpoint(db, endpoint('a'));
+  saveCertState(db, e.id, { expiresAt: 5, warnedFor: 4 });
+  const steps: Array<() => void> = [() => saveState(db, e.id, DOWN), () => setPaused(db, e.id, true), () => setPaused(db, e.id, false)];
+  for (const step of steps) {
+    step();
+    assert.deepEqual(listEndpoints(db)[0]!.cert, { expiresAt: 5, warnedFor: 4 });
+  }
+});
+
+test('a version 1 database gains the certificate columns and keeps its endpoints', () => {
+  const p: string = tempDbPath();
+  const old: Db = openDatabase(p);
+  saveState(old, addEndpoint(old, endpoint('a')).id, DOWN);
+  old.exec(`
+    ALTER TABLE uptime_state DROP COLUMN cert_expires_at;
+    ALTER TABLE uptime_state DROP COLUMN cert_warned_for;
+    PRAGMA user_version = 1;
+  `);
+  old.close();
+  const db: Db = openDatabase(p);
+  const [row] = listEndpoints(db);
+  assert.equal(row!.endpoint.name, 'a');
+  assert.deepEqual(row!.state, DOWN);
+  assert.deepEqual(row!.cert, { expiresAt: null, warnedFor: null });
+  db.close();
 });

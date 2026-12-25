@@ -84,6 +84,7 @@ function parseUptime(raw: unknown): UptimeSettings {
     maxBodyBytes: integer(u['maxBodyBytes'], 16384, 1, 'uptime.maxBodyBytes'),
     recoveryMessages: bool(u['recoveryMessages'], true, 'uptime.recoveryMessages'),
     allowedHosts: stringList(u['allowedHosts'], 'uptime.allowedHosts', false).map((h: string) => h.toLowerCase()),
+    certWarningDays: integer(u['certWarningDays'], 14, 0, 'uptime.certWarningDays'),
   };
 }
 

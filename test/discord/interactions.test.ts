@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ChatInputCommandInteraction } from 'discord.js';
 import { openDatabase } from '../../src/db/database.ts';
-import { routeInteraction } from '../../src/discord/interactions.ts';
+import { addEndpoint, saveCertState } from '../../src/db/uptime-repo.ts';
+import { routeInteraction, toMinimal } from '../../src/discord/interactions.ts';
 import type { MinimalInteraction } from '../../src/discord/interactions.ts';
 import type { Config } from '../../src/config/types.ts';
 import { createLogger } from '../../src/shared/logger.ts';
@@ -76,4 +78,43 @@ test('an unknown subcommand gets the generic error, not a crash', async () => {
   const { i, replies } = fake({ subcommand: 'explode' });
   await routeInteraction(i, deps().d);
   assert.equal(replies.length, 1);
+});
+
+test('list and status name every endpoint, split over messages that fit Discord', async () => {
+  const { d } = deps();
+  const names: string[] = Array.from({ length: 25 }, (_, n) => `service-${n + 10}`);
+  for (const name of names) {
+    const e = addEndpoint(d.command.db, {
+      name, url: `https://${name}.example.com/health`, channelId: '123456789012345678', intervalSeconds: 60, timeoutSeconds: 10,
+    });
+    saveCertState(d.command.db, e.id, { expiresAt: 60 * 86_400_000, warnedFor: null });
+  }
+  for (const subcommand of ['list', 'status']) {
+    const { i, replies } = fake({ subcommand });
+    await routeInteraction(i, d);
+    const lines: string[] = replies.flatMap((r) => r.content.split('\n'));
+    assert.deepEqual(lines.map((l: string) => /\*\*(.+?)\*\*/.exec(l)?.[1]), names, subcommand);
+    for (const r of replies) {
+      assert.ok(r.content.length <= 2000, `${subcommand}: ${r.content.length}`);
+      assert.deepEqual(r.allowedMentions, { parse: [] });
+    }
+  }
+});
+
+test('the first message is a reply and later ones are follow-ups, all ephemeral', async () => {
+  const sent: Array<{ how: string; content: string; flags: number }> = [];
+  const raw = Object.assign(Object.create(ChatInputCommandInteraction.prototype), {
+    replied: false, member: null, options: { getString: () => null, getInteger: () => null, getChannel: () => null, getSubcommand: () => 'list' },
+    // Discord accepts reply() once per interaction.
+    async reply(o: { content: string; flags: number }) {
+      if (this.replied) throw new Error('already replied');
+      this.replied = true;
+      sent.push({ how: 'reply', content: o.content, flags: o.flags });
+    },
+    async followUp(o: { content: string; flags: number }) { sent.push({ how: 'followUp', content: o.content, flags: o.flags }); },
+  });
+  const i: MinimalInteraction = toMinimal(raw)!;
+  await i.reply({ content: 'one', allowedMentions: { parse: [] } });
+  await i.reply({ content: 'two', allowedMentions: { parse: [] } });
+  assert.deepEqual(sent, [{ how: 'reply', content: 'one', flags: 64 }, { how: 'followUp', content: 'two', flags: 64 }]);
 });

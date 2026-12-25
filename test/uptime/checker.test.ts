@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import { TLSSocket } from 'node:tls';
 import type { AddressInfo } from 'node:net';
 import type { LookupAddress } from 'node:dns';
-import { checkEndpoint, classifyError, describeFailure } from '../../src/uptime/checker.ts';
+import { checkEndpoint, classifyError, describeFailure, parseCertExpiry } from '../../src/uptime/checker.ts';
 import type { CheckResult } from '../../src/uptime/checker.ts';
+import { selfSignedCert } from '../support/self-signed-cert.ts';
 
 interface Local { server: Server; url: string; hits: number[]; close(): Promise<void> }
 
@@ -133,4 +136,70 @@ test('classifyError maps Node error codes', () => {
   assert.equal(classifyError('ERR_TLS_CERT_ALTNAME_INVALID'), 'tls');
   assert.equal(classifyError('SOMETHING_ELSE'), 'other');
   assert.equal(classifyError(undefined), 'other');
+});
+
+const DAY_MS = 86_400_000;
+const NOW_SECONDS: number = Math.floor(Date.now() / 1000) * 1000;
+
+// Runs checks against a local https server whose certificate ends at notAfter.
+async function checkTls(
+  notAfter: number,
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+  checks: number,
+  timeoutMs = 2000,
+): Promise<CheckResult[]> {
+  const { key, cert } = selfSignedCert(new Date(notAfter));
+  const server = createTlsServer({ key, cert }, handler);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `https://localhost:${(server.address() as AddressInfo).port}/`;
+  const lookup = ((_h: string, _o: unknown, cb: (e: Error | null, a: LookupAddress[]) => void) => cb(null, [{ address: '127.0.0.1', family: 4 }])) as never;
+  const results: CheckResult[] = [];
+  for (let i = 0; i < checks; i++) {
+    results.push(await checkEndpoint({ url, ...OPTS, allowedHosts: ['localhost'], timeoutMs, lookup, ca: cert }));
+  }
+  await new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); });
+  return results;
+}
+
+test('an https check returns the certificate expiry on every check', async () => {
+  const end: number = NOW_SECONDS + 10 * DAY_MS;
+  const results: CheckResult[] = await checkTls(end, (_q, r) => { r.end('ok'); }, 2);
+  const expected: CheckResult = { ok: true, status: 200, certExpiresAt: end };
+  assert.deepEqual(results, [expected, expected]);
+});
+
+test('a 503 over https still returns the expiry', async () => {
+  const end: number = NOW_SECONDS + 10 * DAY_MS;
+  const [r] = await checkTls(end, (_q, res) => { res.statusCode = 503; res.end(); }, 1);
+  assert.equal(r!.ok === false && r!.kind, 'status');
+  assert.equal(r!.certExpiresAt, end);
+});
+
+test('an https server that never answers still returns the expiry', async () => {
+  const end: number = NOW_SECONDS + 10 * DAY_MS;
+  const [r] = await checkTls(end, () => {}, 1, 300);
+  assert.equal(r!.ok === false && r!.kind, 'timeout');
+  assert.equal(r!.certExpiresAt, end);
+});
+
+test('an expired certificate is a TLS failure with no expiry', async () => {
+  const [r] = await checkTls(NOW_SECONDS - DAY_MS, (_q, res) => { res.end(); }, 1);
+  assert.equal(r!.ok === false && r!.kind, 'tls');
+  assert.equal('certExpiresAt' in r!, false);
+});
+
+test('parseCertExpiry accepts only a valid date', () => {
+  assert.equal(parseCertExpiry('Mar  8 16:04:51 2027 GMT'), Date.UTC(2027, 2, 8, 16, 4, 51));
+  for (const bad of [undefined, '', 'nonsense', 42]) assert.equal(parseCertExpiry(bad), undefined);
+});
+
+test('a connection that closes before its certificate is read does not break the check', async (t) => {
+  // Node returns null here once the socket is gone, although its types do not say so.
+  // Node's own hostname check asks for the detailed form, so that call keeps working.
+  const original = TLSSocket.prototype.getPeerCertificate as (this: TLSSocket, detailed?: boolean) => unknown;
+  t.mock.method(TLSSocket.prototype, 'getPeerCertificate', function (this: TLSSocket, detailed?: boolean): unknown {
+    return detailed ? original.call(this, detailed) : null;
+  } as never);
+  const results: CheckResult[] = await checkTls(NOW_SECONDS + 10 * DAY_MS, (_q, r) => { r.end('ok'); }, 1);
+  assert.deepEqual(results, [{ ok: true, status: 200 }]);
 });
